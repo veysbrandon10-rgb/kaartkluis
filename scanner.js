@@ -198,7 +198,9 @@
           <select id="vsel" class="input mini"><option value="">Standaard</option><option value="r">Reverse holo</option><option value="h">Holo</option>
             <optgroup label="Gestempeld">${KK.STAMPS.map((x) => `<option value="${x[0]}">${esc(x[1])}</option>`).join('')}</optgroup></select></div>
         <div class="scan-status" id="status">Leg de kaart plat op tafel en houd je gsm er recht boven, zodat de kaart het kader vult. Het nummer moet in een van de twee vakjes onderaan staan.</div>
+        <div class="ask-double" id="ask-double" role="alert" hidden></div>
         <div class="results" id="results"></div>
+        <div class="added-log panel" id="added-log" hidden></div>
         <section class="panel">
           <h2>Typ het nummer</h2>
           <p class="muted small" style="margin:0">Lukt scannen niet? Typ wat onderaan de kaart staat, bv. <b>045/198</b>, <b>SVP 085</b> of <b>025/SV-P</b>.</p>
@@ -218,14 +220,20 @@
     let stream = null, track = null, alive = true, busy = false, torchOn = false;
     let lastAdded = { id: null, at: 0 };
     const opts = { auto: true, autoAdd: false, v: '' };
-    let lastSeen = { key: '', at: 0 };
+    // Doorlopend scannen: een nummer telt pas als het 2 keer na elkaar hetzelfde gelezen is.
+    // Een kaart wordt maar één keer automatisch toegevoegd zolang hij blijft liggen;
+    // pas als het kader even leeg is (kaart weggenomen) mag dezelfde kaart opnieuw.
+    let pending = { key: '', count: 0 }, shownKey = '', emptyStreak = 0, autoAddedId = null;
+    const addedLog = [];
     el.querySelector('#vsel').addEventListener('change', (e) => { opts.v = e.target.value; });
     async function addCard(lang, id, name) {
       let code = opts.v;
       if (code === 'r' || code === 'h') { const d = await KK.details.load(lang, id); if (d && !KK.variantsOf(d).includes(code)) { KK.toast(`${name} bestaat niet als ${KK.VARIANT_NAMES[code].toLowerCase()}; standaard toegevoegd`); code = ''; } }
       KK.addOne(lang, id, code); lastAdded = { id, at: Date.now() };
+      addedLog.unshift({ lang, id, code, name }); if (addedLog.length > 6) addedLog.pop();
       KK.toast(`Toegevoegd: ${name}${code ? ' (' + KK.VARIANT_NAMES[code].toLowerCase() + ')' : ''} · ${KK.totalQty(lang, id)} in bezit`);
       if (results._cands) renderResults(results._cands, results._sure);
+      renderLog();
     }
 
     // taal-chips
@@ -321,17 +329,26 @@
     async function handleParsed(parsed, nameArg, fromAuto) {
       const lang = KK.settings.lang;
       if (!parsed.denom && !parsed.promo) {
-        status.textContent = fromAuto ? 'Zoeken naar het nummer… houd de kaart stil in het kader.' : 'Geen kaartnummer gevonden. Kom iets dichterbij, vermijd schittering, of typ het nummer.';
+        if (fromAuto) {
+          emptyStreak++;
+          if (emptyStreak >= 3) { autoAddedId = null; shownKey = ''; pending = { key: '', count: 0 }; }
+          status.textContent = 'Zoeken naar het nummer… houd de kaart stil in het kader.';
+        } else status.textContent = 'Geen kaartnummer gevonden. Kom iets dichterbij, vermijd schittering, of typ het nummer.';
         return;
       }
       const label = parsed.promo ? `promo ${parsed.promo.num}` : `${parsed.num}/${parsed.denom}`;
       const seenKey = lang + label;
-      if (fromAuto && lastSeen.key === seenKey && Date.now() - lastSeen.at < 8000) { lastSeen.at = Date.now(); return; } // dezelfde kaart ligt er nog
-      lastSeen = { key: seenKey, at: Date.now() };
+      if (fromAuto) {
+        emptyStreak = 0;
+        if (pending.key !== seenKey) { pending = { key: seenKey, count: 1 }; if (seenKey !== shownKey) status.textContent = `Gelezen: ${label}… even controleren.`; return; }
+        pending.count++;
+        if (seenKey === shownKey) return; // dezelfde kaart ligt er nog
+      }
       let nameText = typeof nameArg === 'string' ? nameArg : '';
       status.textContent = `Gelezen: ${label} — zoeken…`;
       let cands = await KK.findCandidates(lang, parsed, nameText);
-      if (cands.length > 1 && typeof nameArg === 'function') {
+      const needName = typeof nameArg === 'function' && KK.isLatin(lang) && (cands.length > 1 || (fromAuto && opts.autoAdd));
+      if (needName && cands.length) {
         status.textContent = `Gelezen: ${label} — naam controleren…`;
         nameText = await nameArg().catch(() => '');
         if (nameText) cands = await KK.findCandidates(lang, parsed, nameText);
@@ -343,10 +360,11 @@
       }
       if (!alive) return;
       if (fromAuto && (!cands.length || (cands.info && cands.info.how === 'nummer'))) {
-        lastSeen = { key: '', at: 0 }; // waarschijnlijk verkeerd gelezen: gewoon opnieuw proberen
+        pending = { key: '', count: 0 }; // waarschijnlijk verkeerd gelezen: gewoon opnieuw proberen
         status.textContent = `Gelezen: ${label}… nog eens kijken. Houd de kaart stil.`;
         return;
       }
+      if (fromAuto) { shownKey = seenKey; const ab = el.querySelector('#ask-double'); if (ab && !ab.hidden && autoAddedId !== (cands[0] && cands[0].card.id)) ab.hidden = true; }
       if (usedLang !== lang) { KK.setLang('en'); renderChips(); KK.toast(`Niet gevonden in het ${KK.langName(lang)}; ik toon de Engelse kaart`); }
       if (!cands.length) {
         const nSets = (await KK.getSets(lang).catch(() => [])).length;
@@ -358,12 +376,36 @@
       status.textContent = sure ? `Gevonden: ${cands[0].card.name}` : `Gelezen: ${label}. Kies de juiste kaart:`;
       if (navigator.vibrate) navigator.vibrate(40);
       renderResults(cands, sure);
-      if (sure && opts.autoAdd) {
-        const id = cands[0].card.id;
-        if (lastAdded.id !== id || Date.now() - lastAdded.at > 6000) {
-          await addCard(lang, id, cands[0].card.name);
-        } else lastAdded.at = Date.now();
+      if (sure && opts.autoAdd && fromAuto) {
+        const top = cands[0]; const id = top.card.id;
+        // bij Latijns schrift moet ook de naam bovenaan de kaart kloppen, anders zelf bevestigen
+        const nameOk = !KK.isLatin(usedLang) || top.nameMatch >= 0.5;
+        if (!nameOk) { status.textContent = `Gevonden: ${top.card.name}? Klopt het, tik dan op +1.`; return; }
+        if (autoAddedId === id) return; // al afgehandeld; neem de kaart weg en leg de volgende
+        autoAddedId = id;
+        const have = KK.totalQty(usedLang, id);
+        if (have > 0) { askDouble(usedLang, id, top.card.name, have); return; } // heb je hem al: eerst vragen
+        await addCard(usedLang, id, top.card.name);
+        status.textContent = `Toegevoegd: ${top.card.name}. Leg de volgende kaart.`;
       }
+    }
+
+    // Vraag bij een kaart die al in je collectie zit, in plaats van automatisch +1
+    function askDouble(lang, id, name, have) {
+      const box = el.querySelector('#ask-double');
+      box.hidden = false;
+      box.innerHTML = `<b>${esc(name)}</b><span class="small">Je hebt deze kaart al ${have === 1 ? 'één keer' : have + ' keer'}. Is dit een extra exemplaar?</span>
+        <div class="btn-row"><button class="btn primary" id="ask-yes">Ja, nog één toevoegen</button><button class="btn" id="ask-no">Nee, niet toevoegen</button></div>`;
+      if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
+      status.textContent = `Je hebt ${name} al. Nog één toevoegen?`;
+      box.querySelector('#ask-yes').addEventListener('click', async () => { box.hidden = true; await addCard(lang, id, name); status.textContent = 'Toegevoegd. Leg de volgende kaart.'; });
+      box.querySelector('#ask-no').addEventListener('click', () => { box.hidden = true; status.textContent = 'Niet toegevoegd. Leg de volgende kaart.'; });
+    }
+
+    function renderLog() {
+      const box = el.querySelector('#added-log'); if (!box) return;
+      box.hidden = !addedLog.length;
+      box.innerHTML = addedLog.length ? `<div class="eyebrow">Net toegevoegd</div>` + addedLog.map((a, i) => `<div class="log-row"><span>${esc(a.name)}${a.code ? ' <span class="muted small">(' + esc(KK.VARIANT_NAMES[a.code] || a.code) + ')</span>' : ''}</span><button class="btn" data-undo="${i}">Ongedaan</button></div>`).join('') : '';
     }
 
     function renderResults(cands, sure) {
@@ -387,6 +429,14 @@
       addCard(lang, id, c ? c.card.name : id);
     });
 
+    el.querySelector('#added-log').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-undo]'); if (!b) return;
+      const a = addedLog[+b.dataset.undo]; if (!a) return;
+      KK.setQty(a.lang, a.id, KK.qty(a.lang, a.id, a.code) - 1, a.code);
+      addedLog.splice(+b.dataset.undo, 1); if (autoAddedId === a.id) autoAddedId = null;
+      KK.toast(`${a.name} weer weggehaald`); renderLog();
+      if (results._cands) renderResults(results._cands, results._sure);
+    });
     shootBtn.addEventListener('click', () => scanOnce(false));
     el.querySelector('#auto').addEventListener('click', (e) => {
       opts.auto = !opts.auto; e.currentTarget.setAttribute('aria-pressed', opts.auto);
