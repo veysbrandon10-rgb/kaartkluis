@@ -182,7 +182,7 @@
         <div class="vpick"><label class="small muted" for="vsel">Versie bij toevoegen</label>
           <select id="vsel" class="input mini"><option value="">Standaard</option><option value="r">Reverse holo</option><option value="h">Holo</option>
             <optgroup label="Gestempeld">${KK.STAMPS.map((x) => `<option value="${x[0]}">${esc(x[1])}</option>`).join('')}</optgroup></select></div>
-        <div class="scan-status" id="status">Leg de kaart plat op tafel en houd je gsm er recht boven, op zo'n 20 à 25 cm, zodat de kaart het kader vult. Wazig? Tik op het beeld om scherp te stellen. Het nummer moet in een van de twee vakjes onderaan staan. Is het nummer onleesbaar (glans, wazig), dan zoekt de scanner op de naam en kies je zelf.</div>
+        <div class="scan-status" id="status">Leg de kaart plat op tafel en houd je gsm er recht boven, op zo'n 20 à 25 cm, zodat de kaart ongeveer in het kader ligt (een beetje ernaast mag). Wazig? Tik op het beeld om scherp te stellen. Is het nummer onleesbaar (glans, wazig), dan zoekt de scanner op de naam en kies je zelf.</div>
         <div class="ask-double" id="ask-double" role="alert" hidden></div>
         <div class="results" id="results"></div>
         <div class="added-log panel" id="added-log" hidden></div>
@@ -335,8 +335,8 @@
 
     // Leest het kaartnummer. Nieuwe kaarten hebben het linksonder, oudere rechtsonder.
     // We lezen een strook onderaan (eerst de kant waar het vorige nummer stond), afwisselend gewoon en met extra contrast.
-    async function readNumber(src, sx, sy, sw, sh, enhance) {
-      const lines = await KK.ocrRead(src, sx, sy, sw, sh, 960, enhance);
+    async function readNumber(src, sx, sy, sw, sh, enhance, maxW) {
+      const lines = await KK.ocrRead(src, sx, sy, sw, sh, maxW || 960, enhance, 1.5, { maxRatio: 16, maxBoxes: 10 });
       const texts = lines.map((l) => l.text);
       if (window.KK_DEBUG) window.KK_DEBUG.push({ enhance, texts });
       let parsed = { num: null, denom: null, promo: null };
@@ -349,7 +349,7 @@
         const codeLine = !part && lines.find((l) => /^\s*(S\d{1,2}[A-Z]?|SV\d{1,2}[A-Z]?|M\d[A-Z]?|MEG|MEC|MG|[A-Z]{3})\s*[A-Z#]?\s*$/i.test(l.text) && l.text.length <= 9);
         const anchorOnly = !!codeLine; if (codeLine) part = codeLine;
         if (part) {
-          const tries = anchorOnly ? [[-0.2, 6]] : [[0.1, 3.4], [0.3, 5]];
+          const tries = anchorOnly ? [[-0.2, 6]] : [[0.1, 3.4]];
           for (const [padL, extra] of tries) {
             const zx = Math.max(0, sx + part.x + (anchorOnly ? part.w * 0.5 : 0) - part.h * padL), zy = Math.max(0, sy + part.y - part.h * 0.1), zw = (anchorOnly ? part.w * 0.5 : part.w) + part.h * extra, zh = part.h * 1.2;
             const t2 = await KK.ocrLine(src, zx, zy, zw, zh, enhance);
@@ -365,28 +365,32 @@
     async function recognizeFromSource(src, r) {
       const clampX = (x) => Math.max(0, Math.min(r.vw - 1, x)); const clampY = (y) => Math.max(0, Math.min(r.vh - 1, y));
       // In de houder kan de kaart wat naar links, rechts, boven of onder liggen: dan lezen we een ruimer gebied.
-      const H = r.holder;
-      const zone = (x0, x1) => { const sx = clampX(r.x + r.w * x0), sy = clampY(r.y + r.h * (H ? 0.7 : 0.8)); return [sx, sy, clampX(r.x + r.w * x1) - sx, clampY(r.y + r.h * (H ? 1.16 : 1.04)) - sy]; };
+      const H = true; // altijd ruim lezen: de kaart hoeft niet precies in het kader te liggen
+      const zone = (x0, x1) => { const sx = clampX(r.x + r.w * x0), sy = clampY(r.y + r.h * (H ? 0.74 : 0.8)); return [sx, sy, clampX(r.x + r.w * x1) - sx, clampY(r.y + r.h * (H ? 1.13 : 1.04)) - sy]; };
       const zones = H ? [zone(-0.2, 0.62), zone(0.38, 1.2)] : [zone(-0.03, 0.6), zone(0.4, 1.03)];
       frameNo++;
       const enhance = frameNo % 2 === 0;
-      const order = lastZone === 1 ? [1, 0] : [0, 1];
+      // Per beeld lezen we maar één kant (sneller). Waar het vorige nummer stond, blijven we lezen; anders om beurten links en rechts.
+      const order = foundZone ? [lastZone] : [Math.floor((frameNo - 1) / 2) % 2 === 0 ? 0 : 1];
       let parsed = { num: null, denom: null, promo: null }, hasText = false;
       for (const i of order) {
         const [sx, sy, sw, sh] = zones[i]; if (sw < 10 || sh < 10) continue;
-        const res = await readNumber(src, sx, sy, sw, sh, enhance);
+        const res = await readNumber(src, sx, sy, sw, sh, enhance, 720);
         hasText = hasText || res.hasText;
-        if (res.parsed.denom || res.parsed.promo) { parsed = res.parsed; lastZone = i; break; }
+        if (res.parsed.denom || res.parsed.promo) { parsed = res.parsed; lastZone = i; foundZone = true; break; }
       }
       const getName = async () => {
         if (!KK.isLatin(KK.settings.lang)) return '';
-        const H = r.holder; const sy = clampY(r.y - r.h * (H ? 0.15 : 0.02)), sx = clampX(r.x - r.w * (H ? 0.2 : 0.02));
+        const H = true; const sy = clampY(r.y - r.h * (H ? 0.15 : 0.02)), sx = clampX(r.x - r.w * (H ? 0.2 : 0.02));
         const lines = await KK.ocrRead(src, sx, sy, Math.min(r.vw - sx, r.w * (H ? 1.4 : 1.04)), Math.min(r.vh - sy, r.h * (H ? 0.36 : 0.17)), 960, true);
         return nameFromLines(lines);
       };
-      return { parsed, getName, empty: !hasText };
+      if (parsed.denom || parsed.promo) missStreak = 0; else if (++missStreak >= 4) { foundZone = false; missStreak = 0; } // misschien staat het nummer bij deze kaart aan de andere kant
+      // "geen kaart" pas als ook het vorige beeld (de andere kant) geen tekst had
+      const empty = !hasText && !prevText; prevText = hasText;
+      return { parsed, getName, empty };
     }
-    let lastZone = 0, frameNo = 0;
+    let lastZone = 0, frameNo = 0, foundZone = false, missStreak = 0, prevText = false; // foundZone: ooit een nummer gevonden aan die kant
 
     // Foto: de kaart vult de foto niet altijd netjes, en kan scheef of ondersteboven liggen.
     // We proberen enkele stroken onderaan, in elke stand, tot er een nummer gevonden is.

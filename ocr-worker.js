@@ -92,14 +92,23 @@ onmessage = async (e) => {
     const img = q.image; const W = img.width, H = img.height;
     if (q.enhance) stretch(img.data, W * H);
     const c = new OffscreenCanvas(W, H); c.getContext('2d').putImageData(img, 0, 0);
+    if (q.type === 'boxes') { // alleen zoeken wáár er tekst staat (snel, op lage resolutie)
+      const out = await m.det.run({ [m.det.inputNames[0]]: toTensor(img.data, W, H) });
+      postMessage({ id: q.id, ok: true, boxes: findBoxes(out[m.det.outputNames[0]].data, W, H) }); return;
+    }
     if (q.type === 'line') { const r = await recognize(c, 0, 0, W, H); postMessage({ id: q.id, ok: true, text: r.text }); return; }
+    const t0 = Date.now();
     const out = await m.det.run({ [m.det.inputNames[0]]: toTensor(img.data, W, H) });
-    const boxes = findBoxes(out[m.det.outputNames[0]].data, W, H);
+    let boxes = findBoxes(out[m.det.outputNames[0]].data, W, H);
+    const t1 = Date.now();
+    // Alleen korte tekstregels kunnen een kaartnummer of naam zijn: lange zinnen (aanvalstekst) slaan we over. Scheelt veel tijd.
+    if (q.maxRatio) boxes = boxes.filter((b) => b.w / b.h <= q.maxRatio);
+    if (q.maxBoxes) boxes = boxes.slice(0, q.maxBoxes);
     const lines = [];
-    for (const b of boxes.slice(0, 30)) {
+    for (const b of boxes) {
       const r = await recognize(c, b.x, b.y, b.w, b.h);
       if (r.text) lines.push({ text: r.text, conf: r.conf, x: b.x, y: b.y, w: b.w, h: b.h });
     }
-    postMessage({ id: q.id, ok: true, lines });
+    postMessage({ id: q.id, ok: true, lines, ms: { det: t1 - t0, rec: Date.now() - t1, n: boxes.length, W, H } });
   } catch (err) { postMessage({ id: q.id, ok: false, error: String((err && err.message) || err) }); }
 };

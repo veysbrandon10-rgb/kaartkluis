@@ -39,14 +39,26 @@
 
   /* Leest alle tekst in een stuk van een beeld (video, canvas of afbeelding).
      maxW: breedte waarop gezocht wordt (groter = nauwkeuriger maar trager). */
-  KK.ocrRead = async function (src, sx, sy, sw, sh, maxW, enhance, maxUp) {
+  KK.ocrRead = async function (src, sx, sy, sw, sh, maxW, enhance, maxUp, filter) {
     await KK.ocrInit();
     const scale = Math.min(maxW / sw, maxUp || 1.5);
     const W = Math.max(32, Math.round((sw * scale) / 32) * 32), H = Math.max(32, Math.round((sh * scale) / 32) * 32);
     const sxs = W / sw, sys = H / sh;
     const img = grab(src, sx, sy, sw, sh, W, H);
-    const r = await call({ type: 'read', image: img, enhance: !!enhance }, [img.data.buffer]);
+    const r = await call(Object.assign({ type: 'read', image: img, enhance: !!enhance }, filter || {}), [img.data.buffer]);
+    if (window.KK_DEBUG) window.KK_DEBUG.push({ ms: r.ms });
     return r.lines.map((l) => ({ text: l.text, conf: l.conf, x: l.x / sxs, y: l.y / sys, w: l.w / sxs, h: l.h / sys }));
+  };
+
+  // Zoekt snel waar er tekst staat in het hele beeld (zonder te lezen). Geeft rechthoeken in beeldpixels.
+  KK.ocrBoxes = async function (src, sw, sh, maxW) {
+    await KK.ocrInit();
+    const scale = Math.min(maxW / sw, 1);
+    const W = Math.max(32, Math.round((sw * scale) / 32) * 32), H = Math.max(32, Math.round((sh * scale) / 32) * 32);
+    const sxs = W / sw, sys = H / sh;
+    const img = grab(src, 0, 0, sw, sh, W, H);
+    const r = await call({ type: 'boxes', image: img }, [img.data.buffer]);
+    return r.boxes.map((b) => ({ x: b.x / sxs, y: b.y / sys, w: b.w / sxs, h: b.h / sys }));
   };
 
   // Leest één regel tekst in een rechthoek, zonder eerst te zoeken waar de tekst staat.
