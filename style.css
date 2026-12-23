@@ -353,3 +353,9 @@ textarea.input { min-height: 120px; font-family: ui-monospace, Menlo, monospace;
 .cam.holder .frame { border-style: dashed; box-shadow: 0 0 0 9999px rgba(0,0,0,.2); }
 .cam.holder .frame .zone { display: none; }
 .cam.holder .frame::after { content: "houder: kaart mag wat verschuiven"; position: absolute; left: 0; right: 0; bottom: -26px; text-align: center; font-size: 11px; font-weight: 700; color: rgba(255,255,255,.9); }
+/* prijs van een gegradeerde kaart invullen */
+.grow .gval { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 4px 0 6px; }
+.grow .gval label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 180px; }
+.grow .gval .small { flex-basis: 100%; }
+.grow .gval a { color: var(--accent, inherit); }
+.linkbtn { background: none; border: 0; padding: 0 0 0 6px; font: inherit; color: var(--accent, inherit); text-decoration: underline; cursor: pointer; }

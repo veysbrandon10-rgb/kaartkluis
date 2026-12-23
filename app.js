@@ -541,11 +541,29 @@
             </div><div class="muted small">Richtprijzen in euro, bijgewerkt ${new Date(d.ts).toLocaleDateString('nl-BE')}. Prijzen kunnen per variant afwijken.</div>`;
         } else pb.innerHTML = d ? '<div class="muted small">Geen prijs bekend voor deze kaart.</div>' : '';
       };
+      // zoeklinks om de prijs van een gegradeerde kaart op te zoeken (die prijzen zijn niet gratis via een databank)
+      const gradeLink = (site, m) => {
+        const dd = KK.details.get(lang, card.id); const num = card.localId + (dd && dd.so ? '/' + dd.so : '');
+        const q = `${card.name} ${num} ${String(m.co || '').replace(/ \(.*\)/, '')} ${m.gr || ''}`.trim();
+        if (site === 'pc') return 'https://www.pricecharting.com/search-products?type=prices&q=' + encodeURIComponent(card.name + ' ' + card.localId);
+        if (site === 'ebay') return 'https://www.ebay.com/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw=' + encodeURIComponent(q);
+        return 'https://www.cardmarket.com/nl/Pokemon/Products/Search?searchString=' + encodeURIComponent(card.name);
+      };
       const paintGraded = (d, vs) => {
         const box = body.querySelector('#graded'); const list = KK.gradedOf(lang, card.id);
         box.innerHTML = (list.length ? list.map((g) => `<div class="grow"><span class="grade-pill">${esc(KK.gradeLabel(g.m))}</span>
-            <div class="meta small">${g.m.v != null ? esc(KK.variantName(d, g.m.v)) : ''}${g.m.cert ? ' · cert ' + esc(g.m.cert) : ''}${g.m.val > 0 ? ' · ' + KK.euro(g.m.val) : ''}</div>
-            <button class="btn" data-gdel="${g.code}">Verwijder</button></div>`).join('') : '<div class="muted small">Geen. Heb je deze kaart in een slab? Voeg hem hieronder toe.</div>')
+            <div class="meta small">${g.m.v != null ? esc(KK.variantName(d, g.m.v)) : ''}${g.m.cert ? ' · cert ' + esc(g.m.cert) : ''}
+              · ${g.m.val > 0 ? '<b>' + KK.euro(g.m.val) + '</b>' : '<span class="muted">nog geen prijs</span>'}
+              <button class="linkbtn" data-gval="${g.code}">${g.m.val > 0 ? 'wijzig prijs' : 'prijs invullen'}</button></div>
+            <button class="btn" data-gdel="${g.code}">Verwijder</button>
+            <form class="gval" data-gform="${g.code}" hidden>
+              <label class="small">Waarde van deze ${esc(KK.gradeLabel(g.m))} (€)<input class="input" name="val" inputmode="decimal" autocomplete="off" value="${g.m.val > 0 ? String(g.m.val).replace('.', ',') : ''}" placeholder="bv. 45"></label>
+              <button class="btn primary" type="submit">Bewaar</button>
+              <div class="small muted">Gegradeerde prijzen zijn niet gratis op te vragen. Zoek de prijs op en vul hem in:
+                <a href="${gradeLink('pc', g.m)}" target="_blank" rel="noopener">PriceCharting</a> ·
+                <a href="${gradeLink('ebay', g.m)}" target="_blank" rel="noopener">eBay (verkocht)</a> ·
+                <a href="${gradeLink('cm', g.m)}" target="_blank" rel="noopener">Cardmarket</a></div>
+            </form></div>`).join('') : '<div class="muted small">Geen. Heb je deze kaart in een slab? Voeg hem hieronder toe.</div>')
           + `<details class="gadd"${list.length ? '' : ''}><summary class="small">+ Gegradeerde kaart toevoegen</summary>
             <form class="gform" id="gform">
               <label class="small">Bedrijf<select class="input" name="co">${KK.GRADERS.map((g) => `<option>${esc(g)}</option>`).join('')}</select></label>
@@ -560,9 +578,21 @@
           const m = { co: f.get('co'), gr: f.get('gr'), v: f.get('v') || '', cert: String(f.get('cert') || '').trim().slice(0, 30) };
           if (val > 0) m.val = Math.round(val * 100) / 100;
           KK.addGraded(lang, card.id, m); KK.toast(`${KK.gradeLabel(m)} toegevoegd`); paintGraded(d, vs);
+          if (!(m.val > 0)) { const forms = body.querySelectorAll('[data-gform]'); const last = forms[forms.length - 1]; if (last) last.hidden = false; }
         });
       };
+      body.addEventListener('submit', (e) => {
+        const f = e.target.closest('[data-gform]'); if (!f) return;
+        e.preventDefault();
+        const code = f.dataset.gform; const m = Object.assign({}, KK.meta(lang, card.id, code) || {});
+        const val = parseFloat(String(new FormData(f).get('val') || '').replace(',', '.'));
+        if (val > 0) m.val = Math.round(val * 100) / 100; else delete m.val;
+        KK.setItem(lang, card.id, code, 1, m); KK.toast(val > 0 ? `Prijs bewaard: ${KK.euro(m.val)}` : 'Prijs gewist');
+        paint(KK.details.get(lang, card.id));
+      });
       body.addEventListener('click', (e) => {
+        const gv = e.target.closest('[data-gval]');
+        if (gv) { const f = body.querySelector(`[data-gform="${gv.dataset.gval}"]`); if (f) { f.hidden = !f.hidden; if (!f.hidden) f.querySelector('input').focus(); } return; }
         const del = e.target.closest('[data-gdel]');
         if (del) {
           if (del.dataset.sure !== '1') { del.dataset.sure = '1'; del.textContent = 'Zeker?'; return; }

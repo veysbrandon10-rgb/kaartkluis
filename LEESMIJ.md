@@ -106,3 +106,8 @@ Deze app is niet verbonden aan Nintendo, Creatures, GAME FREAK of The Pokémon C
 - Ligt de kaart dwars of ondersteboven, dan zoekt de app zelf de juiste stand en onthoudt die.
 - Met de knop **Zoom** kies je één keer hoe ver de camera inzoomt in jullie houder; ook dat wordt onthouden. De hele kaart moet in beeld blijven.
 - Het scherm blijft aan zolang de houder-modus aanstaat.
+
+## Prijs van gegradeerde kaarten (PSA, CGC, BGS…)
+- Voor slabs bestaat geen gratis prijsdatabank. Open de kaart, tik bij je gegradeerde kaart op **prijs invullen** en vul de waarde zelf in.
+- Onder het vakje staan zoeklinks naar PriceCharting, eBay (verkochte kaarten) en Cardmarket om de prijs op te zoeken.
+- Kaarten zonder ingevulde prijs tellen niet mee in de totale waarde.
