@@ -349,3 +349,7 @@ textarea.input { min-height: 120px; font-family: ui-monospace, Menlo, monospace;
 .mkt-h span { font-size: 12px; color: var(--muted); }
 .cam .cam-speed { position: absolute; right: 8px; top: 8px; font-size: 11px; font-weight: 700; color: #fff; background: rgba(0,0,0,.45); padding: 2px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
 .cam .cam-speed:empty { display: none; }
+/* Houder-modus: de kaart mag wat verschuiven, het hele gebied wordt gelezen */
+.cam.holder .frame { border-style: dashed; box-shadow: 0 0 0 9999px rgba(0,0,0,.2); }
+.cam.holder .frame .zone { display: none; }
+.cam.holder .frame::after { content: "houder: kaart mag wat verschuiven"; position: absolute; left: 0; right: 0; bottom: -26px; text-align: center; font-size: 11px; font-weight: 700; color: rgba(255,255,255,.9); }

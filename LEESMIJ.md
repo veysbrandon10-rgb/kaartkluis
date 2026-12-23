@@ -92,10 +92,17 @@ Dan is synchroniseren op elk toestel meteen ingesteld; iedereen moet alleen nog 
 ## Goed om te weten
 
 - De scanner leest het **kaartnummer**, niet de tekening. Bij goed licht en zonder schittering werkt dat betrouwbaar. Bij glimmende kaarten in een hoes helpt het om de hoes even uit te doen of de lamp-knop te gebruiken.
-- De eerste scan laadt het herkenningsprogramma (± 5 MB). Daarna gaat het sneller.
+- De eerste scan downloadt het herkenningsprogramma (± 27 MB, één keer; liefst via wifi). Daarna werkt het ook offline. Lukt het nummer niet (glans, wazig), dan zoekt de scanner op de naam bovenaan de kaart en kies je zelf.
 - Bij Japanse en Chinese kaarten gebruikt de app alleen het nummer (niet de naam) om te zoeken. Hebben twee sets hetzelfde aantal kaarten, dan kies je zelf.
 - Hoe volledig een taal is, hangt af van TCGdex. Engels, Frans, Duits, Italiaans en Spaans zijn het meest compleet; bij Nederlands en sommige Aziatische sets kan een afbeelding ontbreken.
 - Prijzen zijn richtprijzen van Cardmarket via TCGdex. Niet elke kaart heeft een prijs (vooral Japanse, Chinese en heel nieuwe kaarten), en soms is de prijs voor verschillende varianten dezelfde.
 - De eerste keer dat je een grote set opent, laadt de app op de achtergrond varianten en prijzen (je ziet de teller). Daarna gaat het meteen.
 
 Deze app is niet verbonden aan Nintendo, Creatures, GAME FREAK of The Pokémon Company.
+
+## Scannen met de houder
+- Tik bij Scannen op **Houder**. De app leest dan een ruimer gebied, zodat de kaart wat naar links, rechts, boven of onder mag liggen.
+- Doorlopend scannen en Meteen toevoegen gaan vanzelf aan. Elke nieuwe kaart die je inschuift wordt gelezen en toegevoegd (met een piepje). Heb je de kaart al, dan vraagt de app eerst of het een extra exemplaar is.
+- Ligt de kaart dwars of ondersteboven, dan zoekt de app zelf de juiste stand en onthoudt die.
+- Met de knop **Zoom** kies je één keer hoe ver de camera inzoomt in jullie houder; ook dat wordt onthouden. De hele kaart moet in beeld blijven.
+- Het scherm blijft aan zolang de houder-modus aanstaat.

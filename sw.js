@@ -1,7 +1,7 @@
 /* Kaartkluis — offline: app zelf, kaartdata en afbeeldingen worden op het toestel bewaard */
-const VERSION = 'kk-v11';
+const VERSION = 'kk-v13';
 const KEEP = [VERSION + '-shell', 'kk-data', 'kk-img', 'kk-lib'];
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'scanner.js', 'sync.js', 'details.js', 'pokedex.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'ocr.js', 'scanner.js', 'sync.js', 'details.js', 'pokedex.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION + '-shell').then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

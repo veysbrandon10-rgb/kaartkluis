@@ -1,86 +1,27 @@
-/* Kaartkluis — scanner: camera, tekstherkenning (Tesseract.js, draait op je toestel) en kaart opzoeken */
+/* Kaartkluis — scanner: camera, tekstherkenning (PaddleOCR, draait op je toestel) en kaart opzoeken */
 (function () {
   'use strict';
   const KK = window.KK;
   const esc = KK.esc;
-  const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 
-  // ---------- Tekstherkenning laden (één keer) ----------
-  let workerPromise = null;
-  function loadScript(src) {
-    return new Promise((res, rej) => {
-      const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('script')); document.head.appendChild(s);
-    });
-  }
-  // Twee herkenners naast elkaar: zo worden linksonder en rechtsonder tegelijk gelezen.
-  const N_WORKERS = Math.min(2, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
-  let poolPromise = null;
-  function getWorkers(onStatus) {
-    if (!poolPromise) {
-      poolPromise = (async () => {
-        if (!window.Tesseract) await loadScript(TESSERACT_URL);
-        const make = (i) => window.Tesseract.createWorker('eng', 1, {
-          logger: (m) => { if (i === 0 && m.status && onStatus && m.status.includes('load')) onStatus('Herkenning laden… ' + Math.round((m.progress || 0) * 100) + '%'); },
-        }).then((w) => { w._mode = ''; return w; });
-        const first = await make(0); // eerst één, zodat het model maar één keer gedownload wordt
-        const rest = await Promise.all(Array.from({ length: N_WORKERS - 1 }, (_, i) => make(i + 1)));
-        return [first].concat(rest);
-      })();
-      poolPromise.catch(() => { poolPromise = null; });
-    }
-    return poolPromise;
-  }
-  const getWorker = (onStatus) => getWorkers(onStatus).then((ws) => ws[0]);
-
-  async function ocr(canvas, mode, idx) {
-    const ws = await getWorkers(); const w = ws[(idx || 0) % ws.length];
-    if (w._mode !== mode) {
-      w._mode = mode;
-      if (mode === 'number') await w.setParameters({ tessedit_char_whitelist: '0123456789/ABCDEFGHIJKLMNOPQRSTUVWXYZ-', tessedit_pageseg_mode: '6' });
-      else await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: mode === 'name' ? '7' : '11' });
-    }
-    const { data } = await w.recognize(canvas);
-    return data.text || '';
-  }
-
-  // ---------- Beeld bijsnijden en verbeteren ----------
-  // Snijdt een stuk uit, maakt het grijs en daarna scherp zwart-wit (Otsu-drempel). targetH = hoogte in pixels.
-  function cropTo(src, sx, sy, sw, sh, targetH, invert, binarize) {
-    const c = document.createElement('canvas');
-    const scale = targetH / sh;
-    c.width = Math.max(1, Math.round(sw * scale)); c.height = Math.max(1, Math.round(sh * scale));
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.imageSmoothingQuality = 'high';
-    g.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    const img = g.getImageData(0, 0, c.width, c.height); const d = img.data;
-    const gray = new Uint8ClampedArray(d.length / 4);
-    let sum1 = 0, sum2 = 0;
-    for (let i = 0, j = 0; i < d.length; i += 4, j++) { const v = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0; gray[j] = v; sum1 += v; sum2 += v * v; }
-    const nPix = gray.length || 1; c._std = Math.sqrt(Math.max(0, sum2 / nPix - (sum1 / nPix) * (sum1 / nPix)));
-    // plaatselijke drempel: elk pixel wordt vergeleken met het gemiddelde van zijn omgeving,
-    // zodat schaduw, glans of een donkere tafel de tekst niet wegdrukken
-    const W = c.width, H = c.height; let integ = null, rad = 0;
-    if (binarize !== false) {
-      rad = Math.max(8, Math.round(H / 6));
-      integ = new Float64Array((W + 1) * (H + 1));
-      for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += gray[y * W + x]; integ[(y + 1) * (W + 1) + x + 1] = integ[y * (W + 1) + x + 1] + row; } }
-    }
-    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-      let v;
-      if (binarize === false) v = Math.max(0, Math.min(255, (gray[j] - 128) * 1.6 + 128));
-      else {
-        const x = j % W, y = (j / W) | 0;
-        const x0 = Math.max(0, x - rad), x1 = Math.min(W, x + rad + 1), y0 = Math.max(0, y - rad), y1 = Math.min(H, y + rad + 1);
-        const sum = integ[y1 * (W + 1) + x1] - integ[y0 * (W + 1) + x1] - integ[y1 * (W + 1) + x0] + integ[y0 * (W + 1) + x0];
-        const mean = sum / ((x1 - x0) * (y1 - y0));
-        v = gray[j] < mean - 12 ? 0 : 255;
-      }
-      if (invert) v = 255 - v;
-      d[i] = d[i + 1] = d[i + 2] = v;
-    }
-    g.putImageData(img, 0, 0);
+  // ---------- Hulpjes voor beelden ----------
+  // Draait een beeld (foto) een kwartslag of halve slag, voor kaarten die scheef of ondersteboven gefotografeerd zijn.
+  function rotated(img, deg) {
+    if (!deg) return img;
+    const iw = img.videoWidth || img.width, ih = img.videoHeight || img.height;
+    const c = document.createElement('canvas'); const side = deg % 180 !== 0;
+    c.width = side ? ih : iw; c.height = side ? iw : ih;
+    const g = c.getContext('2d'); g.translate(c.width / 2, c.height / 2); g.rotate((deg * Math.PI) / 180); g.drawImage(img, -iw / 2, -ih / 2);
     return c;
   }
+  // Haalt de kaartnaam uit de tekst bovenaan (zonder BASIC, STAGE, HP-getallen…)
+  function nameFromLines(lines) {
+    return lines.map((l) => l.text).join(' ')
+      .replace(/\b(BASIC|BASE|STAGE\s*[12]?|BASIS|FASE\s*[12]?|HP|PV|KP)\b/gi, ' ')
+      .replace(/(Evolves from|Evolueert uit).*/i, ' ')
+      .replace(/[0-9#@*]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
 
   // ---------- Tekst omzetten naar kaartnummer ----------
   const PROMO_IDS = { SVP: 'svp', MEP: 'mep', SWSH: 'swshp', SWSHP: 'swshp', SMP: 'smp', SM: 'smp', XYP: 'xyp', XY: 'xyp', BWP: 'bwp', BW: 'bwp' };
@@ -95,9 +36,16 @@
     // Internationale promo: SVP EN 085, SWSH123, MEP 012
     m = text.match(/\b(SVP|MEP|SWSHP?|SMP?|XYP?|BWP?)\s*(?:EN|NL|FR|DE|IT|ES|PT|JP)?\s*[-:]?\s*([0-9OIL]{1,3})\b/);
     if (m) { out.promo = { id: PROMO_IDS[m[1]], num: parseInt(fixDigits(m[2]), 10) }; }
-    // Gewoon nummer: 045/198 (OCR leest / soms als | of \)
-    m = text.match(/([0-9OIL]{1,3})\s*[\/\\|]\s*([0-9OIL]{2,3})(?![0-9])/);
+    // Gewoon nummer: 045/198. De herkenning plakt er soms de setcode voor (MEG049/132)
+    // of het zeldzaamheidsrondje achter (049/1320); / wordt soms gelezen als | of \.
+    m = text.match(/([0-9OIL]{1,3})\s*[\/\\|]\s*([0-9OIL]{2,3})/);
     if (m) { out.num = parseInt(fixDigits(m[1]), 10); out.denom = parseInt(fixDigits(m[2]), 10); }
+    // / gelezen als 7: 0127071 wordt 012/071
+    if (!out.denom) { m = text.match(/(?:^|[^0-9])([0-9]{3})7([0-9]{3})(?![0-9])/); if (m) { out.num = parseInt(m[1], 10); out.denom = parseInt(m[2], 10); } }
+    if (out.denom && (out.denom < 5 || out.num > out.denom * 2 + 50)) { out.num = null; out.denom = null; }
+    // Japanse setcode (s10b, sv4a, m1L…) helpt de juiste set kiezen
+    m = text.match(/\b(SV\d{1,2}[A-Z]?|S\d{1,2}[A-Z]?|SM\d{1,2}[A-Z]?|M\d[A-Z]?)\b/);
+    if (m) out.code = m[1].toLowerCase();
     // Alleen een nummer getypt (bv. "85" met promo-keuze) laten we aan de handmatige invoer over.
     return out;
   };
@@ -144,6 +92,10 @@
       if (!targets.length) targets = sets.filter((s) => /promo/i.test(s.name) && s.id.toLowerCase().startsWith(wanted.replace(/p$/, '')));
       info.how = 'promo';
     }
+    if (!targets.length && parsed.denom && parsed.code) {
+      targets = sets.filter((s) => s.id.toLowerCase() === parsed.code && Math.abs(official(s) - parsed.denom) <= 3);
+      if (targets.length) info.how = 'setcode';
+    }
     if (!targets.length && parsed.denom) {
       targets = sets.filter((s) => official(s) === parsed.denom);
       if (!targets.length) targets = sets.filter((s) => s.cardCount && s.cardCount.total === parsed.denom);
@@ -181,6 +133,28 @@
     return Object.assign(cands.slice(0, 6), { info });
   };
 
+  // Zoeken op naam, als het nummer onleesbaar is: probeert de langste woorden uit de gelezen naam.
+  KK.findByName = async function (lang, nameText, partial) {
+    const info = { lang, searched: [], how: 'naam' };
+    const words = String(nameText || '').split(/\s+/).map((w) => w.replace(/[^A-Za-zÀ-ÿ'-]/g, '').replace(/ex$/i, '')).filter((w) => w.length >= 4);
+    if (!words.length) return Object.assign([], { info });
+    words.sort((a, b) => b.length - a.length);
+    const sets = await KK.getSets(lang); const order = {}; const byId = {}; sets.forEach((s, i) => { order[s.id] = i; byId[s.id] = s; });
+    const found = new Map();
+    // de eerste of laatste letter wordt soms verkeerd gelezen (Jreavard): probeer dan zonder
+    const queries = [];
+    words.slice(0, 2).forEach((w) => { [w, w.slice(1), w.slice(0, -1), w.slice(1, -1)].forEach((q) => { if (q.length >= 4 && !queries.includes(q)) queries.push(q); }); });
+    for (const q of queries.slice(0, 5)) {
+      let list = []; try { list = await KK.searchCards(lang, q); } catch (e) {}
+      if (Array.isArray(list)) list.forEach((c) => { if (byId[KK.setIdOf(c.id)]) found.set(c.id, c); });
+      if (found.size) break;
+    }
+    const cands = [...found.values()].map((c) => { const set = byId[KK.setIdOf(c.id)]; const ns = nameScore(c.name, nameText); return { card: c, set, nameMatch: ns, score: ns * 10 + (partial != null && localNum(c.localId) === partial ? 5 : 0) + (order[set.id] || 0) / sets.length }; })
+      .filter((c) => c.nameMatch >= 0.55);
+    cands.sort((a, b) => b.score - a.score);
+    return Object.assign(cands.slice(0, 8), { info });
+  };
+
   // ---------- Weergave ----------
   KK.views.scan = (el) => {
     const s = KK.settings;
@@ -202,11 +176,13 @@
         <div class="chips" style="justify-content:center">
           <button class="chip" id="auto" aria-pressed="true">Doorlopend scannen</button>
           <button class="chip" id="autoadd" aria-pressed="false">Meteen toevoegen</button>
+          <button class="chip" id="holder" aria-pressed="false">Houder</button>
+          <button class="chip" id="zoom" hidden>Zoom 1×</button>
         </div>
         <div class="vpick"><label class="small muted" for="vsel">Versie bij toevoegen</label>
           <select id="vsel" class="input mini"><option value="">Standaard</option><option value="r">Reverse holo</option><option value="h">Holo</option>
             <optgroup label="Gestempeld">${KK.STAMPS.map((x) => `<option value="${x[0]}">${esc(x[1])}</option>`).join('')}</optgroup></select></div>
-        <div class="scan-status" id="status">Leg de kaart plat op tafel en houd je gsm er recht boven, op zo'n 20 à 25 cm, zodat de kaart het kader vult. Wazig? Tik op het beeld om scherp te stellen. Het nummer moet in een van de twee vakjes onderaan staan.</div>
+        <div class="scan-status" id="status">Leg de kaart plat op tafel en houd je gsm er recht boven, op zo'n 20 à 25 cm, zodat de kaart het kader vult. Wazig? Tik op het beeld om scherp te stellen. Het nummer moet in een van de twee vakjes onderaan staan. Is het nummer onleesbaar (glans, wazig), dan zoekt de scanner op de naam en kies je zelf.</div>
         <div class="ask-double" id="ask-double" role="alert" hidden></div>
         <div class="results" id="results"></div>
         <div class="added-log panel" id="added-log" hidden></div>
@@ -228,18 +204,28 @@
     const shootBtn = el.querySelector('#shoot');
     let stream = null, track = null, alive = true, busy = false, torchOn = false;
     let lastAdded = { id: null, at: 0 };
-    const opts = { auto: true, autoAdd: false, v: '' };
+    const opts = { auto: true, autoAdd: false, v: '', holder: !!KK.settings.holder };
     // Doorlopend scannen: een nummer telt pas als het 2 keer na elkaar hetzelfde gelezen is.
     // Een kaart wordt maar één keer automatisch toegevoegd zolang hij blijft liggen;
     // pas als het kader even leeg is (kaart weggenomen) mag dezelfde kaart opnieuw.
     let recent = [], shownKey = '', emptyStreak = 0, autoAddedId = null;
     const addedLog = [];
     el.querySelector('#vsel').addEventListener('change', (e) => { opts.v = e.target.value; });
+    // kort piepje, zodat je ook zonder op het scherm te kijken weet dat de kaart erin zit
+    let actx = null;
+    function beep() {
+      try {
+        actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+        const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = 0.08;
+        o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.12);
+      } catch (e) {}
+    }
     async function addCard(lang, id, name) {
       let code = opts.v;
       if (code === 'r' || code === 'h') { const d = await KK.details.load(lang, id); if (d && !KK.variantsOf(d).includes(code)) { KK.toast(`${name} bestaat niet als ${KK.VARIANT_NAMES[code].toLowerCase()}; standaard toegevoegd`); code = ''; } }
       KK.addOne(lang, id, code); lastAdded = { id, at: Date.now() };
       addedLog.unshift({ lang, id, code, name }); if (addedLog.length > 6) addedLog.pop();
+      if (opts.holder) beep();
       KK.toast(`Toegevoegd: ${name}${code ? ' (' + KK.VARIANT_NAMES[code].toLowerCase() + ')' : ''} · ${KK.totalQty(lang, id)} in bezit`);
       if (results._cands) renderResults(results._cands, results._sure);
       renderLog();
@@ -268,10 +254,13 @@
         if (caps.focusMode && caps.focusMode.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
         // Een beetje inzoomen: dan houd je de gsm verder van de kaart en kan de camera wél scherpstellen.
         if (caps.zoom && caps.zoom.max >= 1.4) {
-          const z = Math.min(2, caps.zoom.max); track.applyConstraints({ advanced: [{ zoom: z }] }).then(() => { zoomed = z; }).catch(() => {});
+          zoomSteps = [1, 1.5, 2].filter((z) => z >= (caps.zoom.min || 1) && z <= caps.zoom.max);
+          const saved = opts.holder ? KK.settings.holderZoom || 1 : 2;
+          setZoom(zoomSteps.includes(saved) ? saved : zoomSteps[zoomSteps.length - 1]);
+          el.querySelector('#zoom').hidden = false;
         }
         KK.getSets(KK.settings.lang).catch(() => {}); // setlijst alvast ophalen, dan gaat opzoeken meteen
-        getWorker((t) => { if (!busy) status.textContent = t; }).then(() => { if (!busy && alive) status.textContent = 'Klaar. Leg een kaart in het kader.'; if (opts.auto) loop(); }).catch(() => {});
+        KK.ocrInit((t) => { if (!busy) status.textContent = t; }).then(() => { if (!busy && alive) status.textContent = 'Klaar. Leg een kaart in het kader.'; if (opts.auto) loop(); }).catch(() => {});
       } catch (e) {
         msg.textContent = e && e.name === 'NotAllowedError'
           ? 'Geen toestemming voor de camera. Sta de camera toe via het slotje naast het adres, of typ het nummer hieronder.'
@@ -281,8 +270,45 @@
     }
     startCam();
 
-    // tik op het camerabeeld om opnieuw scherp te stellen
     let zoomed = 0;
+    // Zoom: in de houder ligt de gsm altijd even ver, dus kies je één keer wat past (wordt onthouden)
+    let zoomSteps = [];
+    function setZoom(z) {
+      if (!track) return;
+      track.applyConstraints({ advanced: [{ zoom: z }] }).then(() => { zoomed = z; }).catch(() => {});
+      zoomed = z; el.querySelector('#zoom').textContent = 'Zoom ' + String(z).replace('.', ',') + '×';
+    }
+    el.querySelector('#zoom').addEventListener('click', () => {
+      if (!zoomSteps.length) return;
+      const z = zoomSteps[(zoomSteps.indexOf(zoomed) + 1) % zoomSteps.length];
+      setZoom(z); if (opts.holder) { KK.settings.holderZoom = z; KK.saveSettings(); }
+    });
+
+    // Houder-modus: de gsm ligt vast boven de kaart. De kaart mag wat verschuiven,
+    // dus we lezen een ruimer gebied, scannen doorlopend en voegen zekere kaarten meteen toe.
+    let wakeLock = null;
+    function applyHolder() {
+      const b = el.querySelector('#holder'); b.setAttribute('aria-pressed', opts.holder);
+      cam.classList.toggle('holder', opts.holder);
+      if (opts.holder) {
+        opts.auto = true; opts.autoAdd = true;
+        el.querySelector('#auto').setAttribute('aria-pressed', 'true'); el.querySelector('#autoadd').setAttribute('aria-pressed', 'true');
+        if (navigator.wakeLock && !wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; w.addEventListener('release', () => { wakeLock = null; }); }).catch(() => {});
+        if (zoomSteps.length) setZoom(zoomSteps.includes(KK.settings.holderZoom) ? KK.settings.holderZoom : 1);
+        status.textContent = 'Houder-modus: schuif een kaart in de houder. Elke nieuwe kaart wordt gelezen en toegevoegd.';
+        if (track) loop();
+      } else if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    }
+    el.querySelector('#holder').addEventListener('click', () => {
+      opts.holder = !opts.holder; KK.settings.holder = opts.holder; KK.saveSettings(); applyHolder();
+      if (!opts.holder && zoomSteps.length) setZoom(zoomSteps[zoomSteps.length - 1]);
+      KK.toast(opts.holder ? 'Houder-modus aan' : 'Houder-modus uit');
+    });
+    // scherm blijft aan in de houder; na terugkeren naar de app opnieuw vragen
+    document.addEventListener('visibilitychange', () => { if (alive && opts.holder && !document.hidden && navigator.wakeLock && !wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; }).catch(() => {}); });
+    applyHolder();
+
+    // tik op het camerabeeld om opnieuw scherp te stellen
     cam.addEventListener('click', () => {
       if (!track || !track.getCapabilities) return;
       const caps = track.getCapabilities();
@@ -304,36 +330,101 @@
       const offX = (vw * scale - cw) / 2, offY = (vh * scale - ch) / 2;
       const fw = cw * 0.72, fh = fw * 88 / 63;
       const fx = (cw - fw) / 2, fy = (ch - fh) / 2;
-      return { x: (fx + offX) / scale, y: (fy + offY) / scale, w: fw / scale, h: fh / scale, vw, vh };
+      return { x: (fx + offX) / scale, y: (fy + offY) / scale, w: fw / scale, h: fh / scale, vw, vh, holder: opts.holder };
     }
 
     // Leest het kaartnummer. Nieuwe kaarten hebben het linksonder, oudere rechtsonder.
-    // We lezen dus twee kleine stukjes in plaats van de hele onderrand: dat is veel sneller.
+    // We lezen een strook onderaan (eerst de kant waar het vorige nummer stond), afwisselend gewoon en met extra contrast.
+    async function readNumber(src, sx, sy, sw, sh, enhance) {
+      const lines = await KK.ocrRead(src, sx, sy, sw, sh, 960, enhance);
+      const texts = lines.map((l) => l.text);
+      if (window.KK_DEBUG) window.KK_DEBUG.push({ enhance, texts });
+      let parsed = { num: null, denom: null, promo: null };
+      for (const t of texts.concat(texts.length > 1 ? [texts.join(' ')] : [])) { const p = KK.parseScan(t); if (p.denom || p.promo) { parsed = p; break; } }
+      if (!parsed.denom && !parsed.promo) {
+        // Alleen een stuk van het nummer gelezen (bv. "036")? Dan nog eens van dichtbij, iets breder rond dat stukje.
+        // Alleen "036" gelezen, of alleen de setcode ("s10b G", "MEG")? Het nummer staat ernaast:
+        // verleng die rechthoek naar rechts en lees de regel rechtstreeks.
+        let part = lines.find((l) => /(?:^|[^A-Za-z0-9])[0-9]{3}\s*[\/7]?\s*[0-9]?$/.test(l.text));
+        const codeLine = !part && lines.find((l) => /^\s*(S\d{1,2}[A-Z]?|SV\d{1,2}[A-Z]?|M\d[A-Z]?|MEG|MEC|MG|[A-Z]{3})\s*[A-Z#]?\s*$/i.test(l.text) && l.text.length <= 9);
+        const anchorOnly = !!codeLine; if (codeLine) part = codeLine;
+        if (part) {
+          const tries = anchorOnly ? [[-0.2, 6]] : [[0.1, 3.4], [0.3, 5]];
+          for (const [padL, extra] of tries) {
+            const zx = Math.max(0, sx + part.x + (anchorOnly ? part.w * 0.5 : 0) - part.h * padL), zy = Math.max(0, sy + part.y - part.h * 0.1), zw = (anchorOnly ? part.w * 0.5 : part.w) + part.h * extra, zh = part.h * 1.2;
+            const t2 = await KK.ocrLine(src, zx, zy, zw, zh, enhance);
+            if (window.KK_DEBUG) window.KK_DEBUG.push({ zoom: true, texts: [t2] });
+            const p = KK.parseScan(t2); if (p.denom) { parsed = p; parsed.weak = true; break; } // minder zeker: nooit automatisch toevoegen
+          }
+          if (!parsed.denom && !anchorOnly) { const d = part.text.match(/([0-9]{3})/); if (d) parsed.partial = parseInt(d[1], 10); }
+        }
+      }
+      if (!parsed.code) { const c = KK.parseScan(texts.join(' ')).code; if (c) parsed.code = c; }
+      return { parsed, texts, hasText: texts.some((t) => t.replace(/[^A-Za-z0-9]/g, '').length >= 2) };
+    }
     async function recognizeFromSource(src, r) {
       const clampX = (x) => Math.max(0, Math.min(r.vw - 1, x)); const clampY = (y) => Math.max(0, Math.min(r.vh - 1, y));
-      const zone = (x0, x1) => { const sx = clampX(r.x + r.w * x0), sy = clampY(r.y + r.h * 0.8); return [sx, sy, clampX(r.x + r.w * x1) - sx, clampY(r.y + r.h * 1.05) - sy]; };
-      const zones = [zone(-0.03, 0.55), zone(0.45, 1.03)];
+      // In de houder kan de kaart wat naar links, rechts, boven of onder liggen: dan lezen we een ruimer gebied.
+      const H = r.holder;
+      const zone = (x0, x1) => { const sx = clampX(r.x + r.w * x0), sy = clampY(r.y + r.h * (H ? 0.7 : 0.8)); return [sx, sy, clampX(r.x + r.w * x1) - sx, clampY(r.y + r.h * (H ? 1.16 : 1.04)) - sy]; };
+      const zones = H ? [zone(-0.2, 0.62), zone(0.38, 1.2)] : [zone(-0.03, 0.6), zone(0.4, 1.03)];
       frameNo++;
-      const bin = frameNo % 2 === 0; // afwisselend zwart-wit en grijs
-      const crops = zones.map(([sx, sy, sw, sh]) => (sw < 10 || sh < 10 ? null : cropTo(src, sx, sy, sw, sh, Math.min(bin ? 240 : 280, sh * 2.5), false, bin)));
-      let parsed = { num: null, denom: null, promo: null }, raw = '';
-      if (crops.every((c) => !c || c._std < 14)) return { parsed, getName: async () => '', raw, empty: true }; // niets in beeld
+      const enhance = frameNo % 2 === 0;
       const order = lastZone === 1 ? [1, 0] : [0, 1];
-      const texts = await Promise.all(order.map((i, k) => (crops[i] ? ocr(crops[i], 'number', k) : Promise.resolve(''))));
-      for (let k = 0; k < order.length; k++) {
-        const i = order[k]; raw = texts[k];
-        if (window.KK_DEBUG) window.KK_DEBUG.push({ zone: i, bin, raw, img: crops[i] ? crops[i].toDataURL() : '' });
-        const p = KK.parseScan(raw);
-        if (p.denom || p.promo) { parsed = p; lastZone = i; break; }
+      let parsed = { num: null, denom: null, promo: null }, hasText = false;
+      for (const i of order) {
+        const [sx, sy, sw, sh] = zones[i]; if (sw < 10 || sh < 10) continue;
+        const res = await readNumber(src, sx, sy, sw, sh, enhance);
+        hasText = hasText || res.hasText;
+        if (res.parsed.denom || res.parsed.promo) { parsed = res.parsed; lastZone = i; break; }
       }
       const getName = async () => {
         if (!KK.isLatin(KK.settings.lang)) return '';
-        const ny = clampY(r.y + r.h * 0.015), nh = r.h * 0.11;
-        return ocr(cropTo(src, clampX(r.x + r.w * 0.04), ny, r.w * 0.78, nh, 70, false, false), 'name', 1);
+        const H = r.holder; const sy = clampY(r.y - r.h * (H ? 0.15 : 0.02)), sx = clampX(r.x - r.w * (H ? 0.2 : 0.02));
+        const lines = await KK.ocrRead(src, sx, sy, Math.min(r.vw - sx, r.w * (H ? 1.4 : 1.04)), Math.min(r.vh - sy, r.h * (H ? 0.36 : 0.17)), 960, true);
+        return nameFromLines(lines);
       };
-      return { parsed, getName, raw };
+      return { parsed, getName, empty: !hasText };
     }
     let lastZone = 0, frameNo = 0;
+
+    // Foto: de kaart vult de foto niet altijd netjes, en kan scheef of ondersteboven liggen.
+    // We proberen enkele stroken onderaan, in elke stand, tot er een nummer gevonden is.
+    async function recognizePhoto(bmp) {
+      const tried = []; let weak = null;
+      for (const deg of [0, 180, 90, 270]) {
+        const img = rotated(bmp, deg); const W = img.width, H = img.height;
+        status.textContent = 'Foto lezen…' + (deg ? ' (gedraaid ' + deg + '°)' : '');
+        let words = 0; // in de juiste stand leest de herkenning meer echte woorden
+        for (const [y0, y1] of [[0.8, 0.94], [0.86, 1], [0.72, 0.86]]) {
+          for (const [x0, x1] of [[0, 0.6], [0.4, 1]]) {
+            for (const en of [false, true]) {
+              const res = await readNumber(img, W * x0, H * y0, W * (x1 - x0), H * (y1 - y0), en);
+              if ((res.parsed.denom || res.parsed.promo) && res.parsed.weak) { if (!weak) weak = { parsed: res.parsed, img }; continue; }
+              if (res.parsed.denom || res.parsed.promo) {
+                return { parsed: res.parsed, getName: async () => (KK.isLatin(KK.settings.lang) ? nameFromLines(await KK.ocrRead(img, 0, 0, W, H * 0.16, 800, false)) : '') };
+              }
+              res.texts.forEach((t) => { (t.match(/[a-z]{3,}/g) || []).forEach((w) => { words += w.length; }); });
+            }
+          }
+        }
+        tried.push({ img, words });
+        if (weak) break;
+      }
+      if (weak) { const { img } = weak; return { parsed: weak.parsed, getName: async () => (KK.isLatin(KK.settings.lang) ? nameFromLines(await KK.ocrRead(img, 0, 0, img.width, img.height * 0.16, 800, false)) : '') }; }
+      // Geen nummer: zoek de naam bovenaan, in de twee standen die het meest op echte tekst leken
+      const names = [];
+      if (KK.isLatin(KK.settings.lang)) {
+        status.textContent = 'Nummer niet leesbaar — naam lezen…';
+        tried.sort((a, b) => b.words - a.words);
+        for (const { img } of tried.slice(0, 2)) {
+          const W = img.width, H = img.height;
+          const lines = (await KK.ocrRead(img, 0, 0, W, H, 1280, true)).filter((l) => l.y < H * 0.28);
+          lines.forEach((l) => { const nm = nameFromLines([l]); if (nm.replace(/[^A-Za-z]/g, '').length >= 4) names.push(nm); });
+        }
+      }
+      return { parsed: { num: null, denom: null, promo: null }, names };
+    }
 
     async function scanOnce(fromAuto) {
       if (busy || !video.videoWidth) return;
@@ -341,15 +432,58 @@
       if (!fromAuto) status.textContent = 'Bezig met lezen…';
       try {
         const t0 = performance.now();
-        const r = frameRect();
-        const res = await recognizeFromSource(video, r);
+        let r = frameRect(), src = video;
+        // Houder: ligt de kaart dwars of ondersteboven, dan draaien we het camerabeeld mee
+        if (opts.holder && holderRot) {
+          src = rotated(video, holderRot);
+          const cx = src.width / 2, cy = src.height / 2;
+          r = { x: cx - r.w / 2, y: cy - r.h / 2, w: r.w, h: r.h, vw: src.width, vh: src.height, holder: true };
+        }
+        const res = await recognizeFromSource(src, r);
         const ms = performance.now() - t0;
         const sp = el.querySelector('#cam-speed'); if (sp) sp.textContent = res.empty ? 'geen kaart' : (ms / 1000).toFixed(1).replace('.', ',') + ' s';
-        if (res.empty && fromAuto) { await handleParsed({}, null, true); status.textContent = 'Geen kaart in beeld. Leg een kaart in het kader.'; return; }
+        if (res.empty && fromAuto && opts.holder && !rotOk && ++emptyRot % 3 === 0) holderRot = ROTS[(ROTS.indexOf(holderRot) + 1) % ROTS.length]; // misschien ligt de kaart dwars
+        if (!res.empty) emptyRot = 0;
+        if (res.empty && fromAuto) { nameTried = false; noNumStreak = 0; await handleParsed({}, null, true); status.textContent = 'Geen kaart in beeld. Leg een kaart in het kader.'; return; }
+        if (!res.parsed.denom && !res.parsed.promo) {
+          // wel een kaart, maar geen leesbaar nummer: na een paar pogingen op naam zoeken (één keer per kaart)
+          noNumStreak++;
+          // Houder: nog nooit een nummer gelezen in deze stand? Probeer dan de volgende stand (rechtop, dwars, ondersteboven)
+          if (opts.holder && fromAuto && !rotOk && noNumStreak % 5 === 0) {
+            holderRot = ROTS[(ROTS.indexOf(holderRot) + 1) % ROTS.length];
+            status.textContent = 'Ik zoek hoe de kaart ligt…'; return;
+          }
+          if (!fromAuto || (noNumStreak >= 4 && !nameTried) || (noNumStreak % 8 === 0 && !results._byName)) {
+            nameTried = true;
+            if (KK.isLatin(KK.settings.lang)) { status.textContent = 'Nummer niet leesbaar — ik zoek op naam…'; await searchByName(await res.getName(), res.parsed.partial); return; }
+          }
+          if (fromAuto) { status.textContent = results._byName ? 'Nummer niet leesbaar. Kies hieronder, of draai de kaart iets tegen de schittering.' : 'Zoeken naar het nummer… houd de kaart stil in het kader.'; return; }
+        } else {
+          noNumStreak = 0;
+          if (opts.holder && !rotOk) { rotOk = true; KK.settings.holderRot = holderRot; KK.saveSettings(); }
+        }
         await handleParsed(res.parsed, res.getName, fromAuto);
       } catch (e) {
         status.textContent = navigator.onLine ? 'Er ging iets mis: ' + (e && e.message ? e.message : 'onbekend') + '. Probeer opnieuw.' : 'Offline: de herkenning en kaartdata hebben de eerste keer internet nodig.';
       } finally { busy = false; shootBtn.disabled = false; }
+    }
+
+    let noNumStreak = 0, nameTried = false;
+    const ROTS = [0, 90, 270, 180];
+    let holderRot = ROTS.includes(KK.settings.holderRot) ? KK.settings.holderRot : 0, rotOk = false, emptyRot = 0;
+    // Zoekt op de gelezen naam en toont de kandidaten; nooit automatisch toevoegen, je kiest zelf.
+    async function searchByName(nameOrList, partial) {
+      const lang = KK.settings.lang;
+      const list = (Array.isArray(nameOrList) ? nameOrList : [nameOrList]).filter((n) => n && n.replace(/[^A-Za-z]/g, '').length >= 4);
+      if (!list.length) { status.textContent = 'Geen kaartnummer of naam gevonden. Kom iets dichterbij, vermijd schittering, of typ het nummer.'; return; }
+      let cands = [], name = list[0];
+      for (const n of list) { cands = await KK.findByName(lang, n, partial); if (cands.length) { name = n; break; } }
+      if (!alive) return;
+      if (!cands.length) { status.textContent = `Nummer niet leesbaar en niets gevonden voor "${name}". Houd de kaart stil, of typ het nummer onderaan de kaart.`; return; }
+      status.textContent = `Nummer niet leesbaar. Gevonden op naam (${cands[0].card.name}). Kies de juiste kaart:`;
+      if (navigator.vibrate) navigator.vibrate(40);
+      renderResults(cands, false); results._byName = true;
+      if (opts.holder && !rotOk) { rotOk = true; KK.settings.holderRot = holderRot; KK.saveSettings(); } // naam gevonden: de stand klopt
     }
 
     async function handleParsed(parsed, nameArg, fromAuto) {
@@ -399,7 +533,7 @@
         el.querySelector('#manual-in').value = parsed.promo ? `SVP ${parsed.promo.num}` : `${parsed.num}/${parsed.denom}`;
         return;
       }
-      const sure = (cands.info && cands.info.how === 'nummer') ? false : cands.length === 1 || cands[0].nameMatch >= 0.75 && (cands.length < 2 || cands[1].nameMatch < 0.6);
+      const sure = (cands.info && cands.info.how === 'nummer') || parsed.weak ? false : cands.length === 1 || cands[0].nameMatch >= 0.75 && (cands.length < 2 || cands[1].nameMatch < 0.6);
       status.textContent = sure ? `Gevonden: ${cands[0].card.name}` : `Gelezen: ${label}. Kies de juiste kaart:`;
       if (navigator.vibrate) navigator.vibrate(40);
       renderResults(cands, sure);
@@ -446,7 +580,7 @@
             <div class="small" style="color:${q ? 'var(--owned)' : 'var(--muted)'}">${q ? q + ' in bezit' : 'Nog niet in je collectie'}</div></div>
           <button class="btn primary" data-add="${esc(c.card.id)}" aria-label="Voeg ${esc(c.card.name)} toe">+1</button></div>`;
       }).join('');
-      results._cands = cands; results._sure = sure;
+      results._cands = cands; results._sure = sure; results._byName = false;
     }
     results.addEventListener('click', (e) => {
       const b = e.target.closest('[data-add]');
@@ -497,23 +631,19 @@
 
     el.querySelector('#photo').addEventListener('change', async (e) => {
       const f = e.target.files[0]; if (!f) return;
-      status.textContent = 'Foto lezen…';
+      status.textContent = 'Foto lezen…'; busy = true;
       try {
+        await KK.ocrInit((t) => { status.textContent = t; });
         const bmp = await createImageBitmap(f);
-        // aanname: de kaart vult de foto grotendeels
-        const r = { x: 0, y: 0, w: bmp.width, h: bmp.height, vw: bmp.width, vh: bmp.height };
-        let { parsed, getName } = await recognizeFromSource(bmp, r);
-        if (!parsed.denom && !parsed.promo) {
-          const whole = cropTo(bmp, 0, 0, bmp.width, bmp.height, Math.min(2000, bmp.height), false, false);
-          parsed = KK.parseScan(await ocr(whole, 'free'));
-        }
-        await handleParsed(parsed, getName, false);
-      } catch (err) { status.textContent = 'Deze foto kon niet gelezen worden.'; }
-      e.target.value = '';
+        const res = await recognizePhoto(bmp);
+        if (res.parsed.denom || res.parsed.promo) await handleParsed(res.parsed, res.getName, false);
+        else await searchByName(res.names);
+      } catch (err) { status.textContent = 'Deze foto kon niet gelezen worden' + (navigator.onLine ? '.' : ': je bent offline.'); }
+      busy = false; e.target.value = '';
     });
 
     return () => {
-      alive = false; opts.auto = false;
+      alive = false; opts.auto = false; if (wakeLock) wakeLock.release().catch(() => {});
       if (stream) stream.getTracks().forEach((t) => t.stop());
     };
   };
