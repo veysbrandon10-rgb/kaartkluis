@@ -610,8 +610,16 @@
     async function loop() {
       if (looping) return; looping = true;
       while (alive && opts.auto) {
-        if (video.videoWidth && !document.hidden && document.getElementById('sheet').hidden) await scanOnce(true);
-        await new Promise((r) => setTimeout(r, 200));
+        let pause = 300;
+        if (video.videoWidth && !document.hidden && document.getElementById('sheet').hidden) {
+          const t0 = performance.now(); await scanOnce(true); const took = performance.now() - t0;
+          // Rustpauzes zodat de gsm niet voortdurend op volle kracht draait (anders wordt hij warm en traag):
+          // minstens even lang rusten als de scan duurde; langer als er geen kaart ligt of de kaart al gevonden is.
+          const st = status.textContent;
+          pause = Math.max(300, Math.min(1500, took));
+          if (/^Geen kaart|^Toegevoegd|^Gevonden|^Al in je collectie/.test(st)) pause = Math.max(pause, 900);
+        } else pause = 600;
+        await new Promise((r) => setTimeout(r, pause));
       }
       looping = false;
     }
